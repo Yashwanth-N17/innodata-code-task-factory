@@ -608,7 +608,7 @@ def call_llm(
         return _record_usage("mock", target_model, prompt_str, output, t_start)
 
     if target_provider in ("gemini", "google", "google-genai", "google_genai"):
-        api_key = kwargs.get("api_key") or Config.GEMINI_API_KEY or os.getenv("GOOGLE_API_KEY")
+        api_key = kwargs.get("api_key") or Config.GEMINI_API_KEY or os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
         if not api_key or (isinstance(api_key, str) and not api_key.strip()):
             error = ValueError(
                 "GEMINI_API_KEY is not set. Please set the GEMINI_API_KEY environment variable."
@@ -1035,24 +1035,19 @@ def _find_target_file_on_disk(
     base = os.path.basename(target_file)
     for root, dirs, files in os.walk("."):
         dirs[:] = [d for d in dirs if d not in (".git", "__pycache__", ".tox", ".pytest_cache", ".eggs", "tasks")]
-        if base in files:
+        if target_dir and root.replace("\\", "/").endswith(target_dir) and base in files:
+            return os.path.join(root, base)
+        elif not target_dir and base in files:
             return os.path.join(root, base)
 
     try:
         temp_dir = tempfile.gettempdir()
-        with os.scandir(temp_dir) as entries:
-            for entry in entries:
-                if entry.is_dir() and entry.name.startswith("tmp"):
-                    candidate = os.path.join(entry.path, base)
-                    if os.path.isfile(candidate):
-                        return candidate
-                    try:
-                        with os.scandir(entry.path) as sub_entries:
-                            for sub in sub_entries:
-                                if sub.is_file() and sub.name == base:
-                                    return sub.path
-                    except OSError:
-                        pass
+        for root, dirs, files in os.walk(temp_dir):
+            dirs[:] = [d for d in dirs if d not in (".git", "__pycache__")]
+            if target_dir and root.replace("\\", "/").endswith(target_dir) and base in files:
+                return os.path.join(root, base)
+            elif not target_dir and base in files:
+                return os.path.join(root, base)
     except OSError:
         pass
 
@@ -1197,9 +1192,27 @@ def _generate_mock_diff(target_file: str, target_cls: str, archetype: str, is_re
                     class_idx = idx
                     break
             if class_idx is not None:
-                ctx_before = lines[class_idx : class_idx + 2]
-                ctx_after = lines[class_idx + 2 : class_idx + 4]
-                start_line = class_idx + 1
+                # Find the end of class docstring or class header so methods are inside class body
+                insert_idx = class_idx + 1
+                in_docstring = False
+                doc_quote = None
+                for j in range(class_idx + 1, min(len(lines), class_idx + 40)):
+                    l_str = lines[j].strip()
+                    if not in_docstring:
+                        if l_str.startswith('"""') or l_str.startswith("'''"):
+                            doc_quote = l_str[:3]
+                            in_docstring = True
+                            if len(l_str) > 3 and l_str.endswith(doc_quote):
+                                insert_idx = j + 1
+                                break
+                    else:
+                        if l_str.endswith(doc_quote) or doc_quote in l_str:
+                            insert_idx = j + 1
+                            break
+
+                ctx_before = lines[max(0, insert_idx - 2) : insert_idx]
+                ctx_after = lines[insert_idx : min(len(lines), insert_idx + 2)]
+                start_line = (insert_idx - len(ctx_before)) + 1
                 orig_count = len(ctx_before) + len(ctx_after)
                 new_count = orig_count + len(added_lines)
 
@@ -1233,6 +1246,10 @@ def _generate_mock_test(target_file: str, target_cls: str, archetype: str, is_re
     target_cls = str(target_cls).strip() if target_cls is not None and str(target_cls).strip() else "PaymentProcessor"
     module_name = os.path.splitext(os.path.basename(target_file))[0] or "service"
     dir_name = os.path.dirname(target_file)
+    clean_target = target_file.replace("\\", "/")
+    if clean_target.startswith("src/"):
+        clean_target = clean_target[4:]
+    pkg_module = os.path.splitext(clean_target)[0].replace("/", ".") or module_name
 
     test_bodies = {
         "new_feature": """    def test_feature_execution(self):
@@ -1283,15 +1300,21 @@ def _generate_mock_test(target_file: str, target_cls: str, archetype: str, is_re
 
     return f"""import unittest
 try:
-    from {module_name} import {target_cls}
+    from {pkg_module} import {target_cls}
 except ImportError:
-    import sys
-    sys.path.insert(0, ".")
-    sys.path.insert(0, "src")
-    # Support src/ layout: import from package root, not module subfolder
-    if "{dir_name}".startswith("src"):
-        sys.path.insert(0, "{dir_name}".split("/src/")[0] if "/src/" in "{dir_name}" else ".")
-    from {module_name} import {target_cls}
+    try:
+        from {module_name} import {target_cls}
+    except ImportError:
+        import sys
+        sys.path.insert(0, ".")
+        sys.path.insert(0, "src")
+        # Support src/ layout: import from package root, not module subfolder
+        if "{dir_name}".startswith("src"):
+            sys.path.insert(0, "{dir_name}".split("/src/")[0] if "/src/" in "{dir_name}" else ".")
+        try:
+            from {pkg_module} import {target_cls}
+        except ImportError:
+            from {module_name} import {target_cls}
 
 def _instantiate():
     for args in [("test", {{}}), ("test",), (), ("USD",), (1,)]:
@@ -1462,9 +1485,40 @@ def _extract_numbered_lines_from_prompt(prompt_str: str, target_file: str) -> Tu
 
 def _build_append_diff(target_file: str, added_lines: List[str], prompt_str: str = "") -> str:
     """Build a valid unified diff inserting/appending lines using exact context from prompt or disk."""
+    is_cpp_header = target_file.lower().endswith((".h", ".hpp", ".hh", ".hxx"))
+
+    def _find_header_guard_idx(lines_list: List[str]) -> Optional[int]:
+        """Return 0-based index of the #pragma once or #define guard line if present."""
+        for idx, txt in enumerate(lines_list):
+            stripped = txt.strip()
+            if stripped == "#pragma once":
+                return idx
+            if stripped.startswith("#ifndef ") and idx + 1 < len(lines_list):
+                nxt = lines_list[idx + 1].strip()
+                if nxt.startswith("#define "):
+                    return idx + 1
+        return None
+
     if prompt_str:
         numbered, truncated = _extract_numbered_lines_from_prompt(prompt_str, target_file)
         if numbered:
+            if is_cpp_header:
+                guard_idx = _find_header_guard_idx([txt for _, txt in numbered])
+                if guard_idx is not None:
+                    ctx_start = max(0, guard_idx - 1)
+                    ctx = numbered[ctx_start : guard_idx + 1]
+                    start_line = ctx[0][0]
+                    orig_count = len(ctx)
+                    new_count = orig_count + len(added_lines)
+                    parts = [
+                        f"--- a/{target_file}",
+                        f"+++ b/{target_file}",
+                        f"@@ -{start_line},{orig_count} +{start_line},{new_count} @@",
+                    ]
+                    parts.extend(" " + txt for _, txt in ctx)
+                    parts.extend("+" + line for line in added_lines)
+                    return "\n".join(parts) + "\n"
+
             if not truncated:
                 ctx = numbered[-2:] if len(numbered) >= 2 else numbered[-1:]
                 start_line = ctx[0][0]
@@ -1479,6 +1533,29 @@ def _build_append_diff(target_file: str, added_lines: List[str], prompt_str: str
                 parts.extend("+" + line for line in added_lines)
                 return "\n".join(parts) + "\n"
             else:
+                # For truncated files, prefer appending at EOF on disk so we never split
+                # multi-line import blocks or top-of-file declarations.
+                disk_path_trunc = _find_target_file_on_disk(target_file)
+                if disk_path_trunc and os.path.isfile(disk_path_trunc):
+                    try:
+                        with open(disk_path_trunc, "r", encoding="utf-8", errors="replace") as f:
+                            orig_lines = f.read().splitlines()
+                        if orig_lines:
+                            ctx = orig_lines[-2:] if len(orig_lines) >= 2 else orig_lines[-1:]
+                            start_line = len(orig_lines) - len(ctx) + 1
+                            orig_count = len(ctx)
+                            new_count = orig_count + len(added_lines)
+                            parts = [
+                                f"--- a/{target_file}",
+                                f"+++ b/{target_file}",
+                                f"@@ -{start_line},{orig_count} +{start_line},{new_count} @@",
+                            ]
+                            parts.extend(" " + line for line in ctx)
+                            parts.extend("+" + line for line in added_lines)
+                            return "\n".join(parts) + "\n"
+                    except Exception:
+                        pass
+
                 ctx = numbered[:2]
                 start_line = ctx[0][0]
                 orig_count = len(ctx)
@@ -1498,6 +1575,23 @@ def _build_append_diff(target_file: str, added_lines: List[str], prompt_str: str
             with open(disk_path, "r", encoding="utf-8", errors="replace") as f:
                 orig_lines = f.read().splitlines()
             if orig_lines:
+                if is_cpp_header:
+                    guard_idx = _find_header_guard_idx(orig_lines)
+                    if guard_idx is not None:
+                        ctx_start = max(0, guard_idx - 1)
+                        ctx = orig_lines[ctx_start : guard_idx + 1]
+                        start_line = ctx_start + 1
+                        orig_count = len(ctx)
+                        new_count = orig_count + len(added_lines)
+                        parts = [
+                            f"--- a/{target_file}",
+                            f"+++ b/{target_file}",
+                            f"@@ -{start_line},{orig_count} +{start_line},{new_count} @@",
+                        ]
+                        parts.extend(" " + line for line in ctx)
+                        parts.extend("+" + line for line in added_lines)
+                        return "\n".join(parts) + "\n"
+
                 ctx = orig_lines[-2:] if len(orig_lines) >= 2 else orig_lines[-1:]
                 start_line = len(orig_lines) - len(ctx) + 1
                 orig_count = len(ctx)
@@ -1532,10 +1626,35 @@ def _generate_mock_ts_diff(target_file: str, target_cls: str, archetype: str, pr
     return _build_append_diff(target_file, added, prompt_str=prompt_str)
 
 
-def _generate_mock_ts_test(target_file: str, target_cls: str, archetype: str) -> str:
+def _has_vitest_installed(target_file: str) -> bool:
+    """Check whether a real vitest binary exists in an ancestor node_modules/.bin directory."""
+    disk_path = _find_target_file_on_disk(target_file)
+    if not disk_path:
+        return False
+    cur = os.path.dirname(os.path.abspath(disk_path))
+    for _ in range(8):
+        if os.path.isfile(os.path.join(cur, "node_modules", ".bin", "vitest")):
+            return True
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            break
+        cur = parent
+    return False
+
+
+def _generate_mock_ts_test(target_file: str, target_cls: str, archetype: str, prompt_str: str = "") -> str:
     """Generate a valid TypeScript test file for mock mode."""
     target_file = str(target_file).strip() if target_file else "src/index.ts"
     rel_import = "../" + target_file.lstrip("./")
+    if "vitest" in (prompt_str or "").lower() and _has_vitest_installed(target_file):
+        return (
+            f'import {{ test, expect }} from "vitest";\n'
+            f'import {{ validateFactoryState }} from "{rel_import}";\n\n'
+            f'test("validateFactoryState validates non-empty string", () => {{\n'
+            f'  expect(validateFactoryState("ok")).toBe(true);\n'
+            f'  expect(() => validateFactoryState("  ")).toThrow(/Invalid input/);\n'
+            f'}});\n'
+        )
     return (
         f'import test from "node:test";\n'
         f'import assert from "node:assert/strict";\n'
@@ -1566,11 +1685,10 @@ def _generate_mock_cpp_test(target_file: str, target_cls: str, archetype: str) -
     """Generate a standalone C++ test file for mock mode."""
     target_file = str(target_file).strip() if target_file else "include/feature.h"
     return (
-        f'#include <cassert>\n'
         f'#include "{target_file}"\n\n'
         f'int main() {{\n'
-        f'    assert(validate_factory_state("ok") == true);\n'
-        f'    assert(validate_factory_state("") == false);\n'
+        f'    if (!validate_factory_state("ok")) return 1;\n'
+        f'    if (validate_factory_state("")) return 2;\n'
         f'    return 0;\n'
         f'}}\n'
     )
@@ -2028,7 +2146,7 @@ if __name__ == "__main__":
         if profile == "jsoncpp":
             return _generate_mock_jsoncpp_test(target_file)
         if raw_lang == "typescript":
-            return _generate_mock_ts_test(target_file, target_cls, category)
+            return _generate_mock_ts_test(target_file, target_cls, category, prompt_str=prompt_str)
         if raw_lang == "cpp":
             return _generate_mock_cpp_test(target_file, target_cls, category)
         if raw_lang == "go":
