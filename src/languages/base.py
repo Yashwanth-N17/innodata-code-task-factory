@@ -279,9 +279,18 @@ class BaseLanguageAdapter(ABC):
         """Optional hook to prepare isolated copy (e.g. symlink node_modules)."""
         return None
 
-    def write_test_file(self, work_dir: str, test_code: str) -> str:
-        """Write synthesized test code into the sandbox working directory."""
-        path = os.path.join(work_dir, self.test_file_relpath)
+    def write_test_file(
+        self, work_dir: str, test_code: str, target_file: Optional[str] = None
+    ) -> str:
+        """Write synthesized test code into the sandbox working directory.
+
+        The destination is resolved through :meth:`generated_test_relpath` so that
+        workspace-aware subclasses (e.g. TypeScript/Vitest monorepos) and the base
+        implementation share a single, consistent placement contract. ``target_file``
+        is accepted on every adapter so the verifier can call this method uniformly.
+        """
+        rel = self.generated_test_relpath(work_dir, target_file=target_file)
+        path = os.path.join(work_dir, rel)
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w", encoding="utf-8") as f:
             f.write(test_code)
@@ -433,7 +442,9 @@ class BaseLanguageAdapter(ABC):
         }
 
     @abstractmethod
-    def get_environment_metadata(self, repo_path: str, manifest: Dict[str, Any]) -> Dict[str, Any]:
+    def get_environment_metadata(
+        self, repo_path: str, manifest: Dict[str, Any], test_relpath: Optional[str] = None
+    ) -> Dict[str, Any]:
         """Return standardized environment dict for task.toml and validation_report.json."""
 
     def format_task_toml(

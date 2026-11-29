@@ -1,4 +1,4 @@
-"""
+﻿"""
 TypeScript / JavaScript Language Adapter.
 Supports single-package and monorepo workspaces (e.g., colinhacks/zod),
 symbol & schema extraction, sandbox node_modules symlinking, and Vitest / Jest / Node native test runners.
@@ -770,7 +770,6 @@ class TypeScriptAdapter(BaseLanguageAdapter):
                 vitest_compatibility=True,
             )
 
-            parsed = parse_junit_xml(xml_path)
 
             # Monorepo Vitest configs using `projects` / custom `include` can skip root `tests/`
             no_tests_reported = (
@@ -1206,13 +1205,16 @@ class TypeScriptAdapter(BaseLanguageAdapter):
         return {
             "language": "TypeScript",
             "test_framework": "vitest / node:test",
-            "test_file": "tests/test_feature_patch.test.ts",
+            "test_file": "tests/test_feature_patch.test.ts (or the workspace package's tests/test_feature_patch.test.ts in Vitest monorepos)",
             "coder_rules": (
                 "Ensure all TypeScript types, imports (ESM `.js` extensions if used by repo), "
                 "and exports are 100% valid."
             ),
             "test_rules": (
-                "Write a comprehensive TypeScript test file (`tests/test_feature_patch.test.ts`). "
+                "Write a comprehensive TypeScript test file (`tests/test_feature_patch.test.ts`) "
+                "at the path selected by the adapter. In Vitest monorepos, it may be placed "
+                "inside the workspace package containing the target source file. "
+                "All relative imports must resolve from the generated test file's actual directory. "
                 "Match the repository's test runner (Vitest `describe`/`it`/`expect` if vitest is configured, "
                 "or `node:test` + `node:assert/strict` for zero-dependency TS repos)."
             ),

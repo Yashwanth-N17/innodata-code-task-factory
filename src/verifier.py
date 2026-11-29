@@ -149,11 +149,11 @@ class VerificationResult:
         self.step1_evidence: Optional[TestRunEvidence] = None
         self.step2_evidence: Optional[TestRunEvidence] = None
         self.step3_evidence: Optional[TestRunEvidence] = None
-    self.step2_failed_test_ids: List[str] = []
-    self.warnings: List[str] = []
-    self.config: Dict[str, object] = {}
-    self.logs: Dict[str, str] = {}
-    self.generated_test_relpath: Optional[str] = None
+        self.step2_failed_test_ids: List[str] = []
+        self.warnings: List[str] = []
+        self.config: Dict[str, object] = {}
+        self.logs: Dict[str, str] = {}
+        self.generated_test_relpath: Optional[str] = None
 
     @property
     def step1_outcome(self) -> Optional[str]:

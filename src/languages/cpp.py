@@ -651,7 +651,9 @@ endif()
             ),
         }
 
-    def get_environment_metadata(self, repo_path: str, manifest: Dict[str, Any]) -> Dict[str, Any]:
+    def get_environment_metadata(
+        self, repo_path: str, manifest: Dict[str, Any], test_relpath: Optional[str] = None
+    ) -> Dict[str, Any]:
         build_sys = manifest.get("build_system", "cmake")
         return {
             "cpp_standard": manifest.get("cpp_standard", "c++17"),

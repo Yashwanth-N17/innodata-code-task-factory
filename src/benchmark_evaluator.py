@@ -267,7 +267,7 @@ class BenchmarkEvaluator:
                 response = call_llm(**call_kwargs)
                 return response if isinstance(response, str) else str(response)
             except Exception as exc:
-                if isinstance(exc, LLMProviderError) and not exc.retryable:
+                if isinstance(exc, LLMProviderError):
                     raise
                 last_exc = exc
                 if attempt < _DEFAULT_MAX_RETRIES - 1:

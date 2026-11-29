@@ -179,7 +179,9 @@ def main():
             # Step C: Verification with Self-Correction Retry Loop
             print("  -> Running SWE-bench 3-Step Verification Matrix...")
             task_stage = "verification"
-            verification = verifier.verify(solution_diff=solution_diff, test_code=test_code)
+            verification = verifier.verify(
+                solution_diff=solution_diff, test_code=test_code, target_file=target_file
+            )
             task_status = "VERIFIED" if verification.is_valid else "FAILED_VERIFICATION"
 
             max_repairs = 2
@@ -262,9 +264,11 @@ def main():
 
                 print(f"     -> Re-verifying repaired artifacts (Attempt {repair_attempt})...")
                 task_stage = "verification"
-            verification = verifier.verify(
-                solution_diff=solution_diff, test_code=test_code, target_file=target_file
-            )
+                verification = verifier.verify(
+                    solution_diff=solution_diff,
+                    test_code=test_code,
+                    target_file=target_file,
+                )
                 task_status = "VERIFIED" if verification.is_valid else "FAILED_VERIFICATION"
                 baseline_outcome = getattr(verification, "step1_outcome", None)
                 baseline_allows_verification = (

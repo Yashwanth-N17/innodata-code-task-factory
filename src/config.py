@@ -1033,6 +1033,7 @@ def _find_target_file_on_disk(
                     return candidate
 
     base = os.path.basename(target_file)
+    target_dir = os.path.dirname(target_file.replace("\\", "/")).strip("/")
     for root, dirs, files in os.walk("."):
         dirs[:] = [d for d in dirs if d not in (".git", "__pycache__", ".tox", ".pytest_cache", ".eggs", "tasks")]
         if target_dir and root.replace("\\", "/").endswith(target_dir) and base in files:
@@ -1815,7 +1816,7 @@ def _generate_mock_zod_test(
     repository_hint: str,
 ) -> str:
     source_path, _ = _read_mock_profile_target(target_file, repository_hint)
-    module_path = "../packages/zod/src/v4/classic/external.ts"
+    module_path = "../src/v4/classic/external.ts"
     if _has_local_vitest(source_path):
         return f"""import {{ expect, test }} from "vitest";
 import * as schemas from "{module_path}";
