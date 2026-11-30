@@ -41,7 +41,8 @@ class TestResultMap(dict):
         self.report_warnings: List[str] = []
         self.report_present = False
         self.no_tests_found = False
-
+        #added a dir to log self test traces 
+        self.failure_details: Dict[str, str] = {} 
 
 @dataclass
 class TestRunEvidence:
@@ -166,20 +167,43 @@ def parse_junit_xml(
             identity_counts[base_test_id] = occurrence
         else:
             identity_counts[test_id] = 1
+        # status = "passed"
+        # for child in case:
+        #     if child.tag == "failure":
+        #         status = "failed"
+        #         break
+        #     elif child.tag == "error":
+        #         status = "error"
+        #         break
+        #     elif child.tag == "skipped":
+        #         status = "skipped"
+        #         break
+        # if status == "passed" and (case.get("status") or "").lower() in ("fail", "failed", "error"):
+        #     status = "failed"
+        # results[test_id] = status
+
+        #added lines for traces to be logged on results.failure_details
+        #if issues, rollback to prev code commented out
         status = "passed"
+        detail_text = ""
         for child in case:
-            if child.tag == "failure":
-                status = "failed"
+            child_tag = child.tag.rsplit("}", 1)[-1]
+            if child_tag in ("failure", "error"):
+                status = "failed" if child_tag == "failure" else "error"
+                msg = (child.get("message") or "").strip()
+                body = (child.text or "").strip()
+                parts = [p for p in (msg, body) if p]
+                detail_text = "\n".join(parts)
                 break
-            elif child.tag == "error":
-                status = "error"
-                break
-            elif child.tag == "skipped":
+            elif child_tag == "skipped":
                 status = "skipped"
                 break
         if status == "passed" and (case.get("status") or "").lower() in ("fail", "failed", "error"):
             status = "failed"
         results[test_id] = status
+        if detail_text:
+            results.failure_details[test_id] = detail_text
+
     if duplicate_occurrences:
         results.report_warnings.append(
             f"Preserved {duplicate_occurrences} repeated Vitest testcase identities "
@@ -404,6 +428,21 @@ class BaseLanguageAdapter(ABC):
         else:
             outcome = TestRunOutcome.ERROR
 
+        #appended trace logs
+        failure_details = getattr(raw_results, "failure_details", None) or {}
+        if failure_details:
+         formatted_failures = []
+         for failed_id, detail in list(failure_details.items())[:10]:
+             clean_id = self.canonical_test_id(failed_id)
+             snippet = detail.strip()
+             if len(snippet) > 600:
+                 snippet = snippet[:600] + "...[truncated]"
+             formatted_failures.append(f"FAILED {clean_id}:\n{snippet}")
+         diagnostics = f"{diagnostics}\n\n" + "\n\n".join(formatted_failures)
+         diagnostics = diagnostics.strip()
+        #delete above to rollback
+
+        
         return TestRunEvidence(
             outcome=outcome,
             discovered_count=discovered_count,
