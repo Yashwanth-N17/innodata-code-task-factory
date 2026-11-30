@@ -724,7 +724,16 @@ class TypeScriptAdapter(BaseLanguageAdapter):
             f.write(test_code)
         return path
 
-    def _run_vitest(
+    def _should_use_nub(self, work_dir: str) -> bool:
+        """Return True when the project declares Nub as its package manager."""
+        try:
+            manifest = self.inspect_manifest(work_dir)
+            pm = (manifest.get("package_manager") or "").lower()
+            return pm.startswith("nub")
+        except Exception:
+            return False
+
+    def _run_vitest(</arg_value>
         self,
         work_dir: str,
         vitest_bin: str,
@@ -759,7 +768,12 @@ class TypeScriptAdapter(BaseLanguageAdapter):
         if os.path.isdir(nm_bin):
             env["PATH"] = nm_bin + os.pathsep + env.get("PATH", "")
         try:
-            cmd = self._runner_command(vitest_bin, runner_args)
+            if self._should_use_nub(work_dir) and shutil.which("nub"):
+                # Prefer official Zod-style invocation: nub exec --node vitest ...
+                cmd = ["nub", "exec", "--node", "vitest", *runner_args]
+            else:
+                cmd = self._runner_command(vitest_bin, runner_args)
+
             res = subprocess.run(
                 cmd, cwd=work_dir, env=env, capture_output=True, text=True,
                 encoding="utf-8", errors="replace", timeout=timeout,
@@ -788,7 +802,10 @@ class TypeScriptAdapter(BaseLanguageAdapter):
                     "run", "--config", tmp_cfg,
                     "--reporter=junit", f"--outputFile={active_report_path}", rel_t,
                 ]
-                retry_cmd = self._runner_command(vitest_bin, retry_args)
+                if self._should_use_nub(work_dir) and shutil.which("nub"):
+                    retry_cmd = ["nub", "exec", "--node", "vitest", *retry_args]
+                else:
+                    retry_cmd = self._runner_command(vitest_bin, retry_args)
                 res = subprocess.run(
                     retry_cmd, cwd=work_dir, env=env, capture_output=True, text=True,
                     encoding="utf-8", errors="replace", timeout=timeout,
