@@ -480,19 +480,44 @@ class TypeScriptAdapter(BaseLanguageAdapter):
             return self._run_jest(work_dir, jest_bin, target_test, timeout)
         return self._run_node_test(work_dir, target_test, timeout)
 
+    def _is_monorepo_vitest(self, work_dir: str) -> bool:
+        """Return True if the root vitest.config uses `projects:` (monorepo multi-package setup)."""
+        for cfg in ("vitest.config.ts", "vitest.config.mts", "vitest.config.js", "vitest.config.mjs"):
+            cfg_path = os.path.join(work_dir, cfg)
+            if os.path.isfile(cfg_path):
+                try:
+                    with open(cfg_path, "r", encoding="utf-8", errors="replace") as f:
+                        content = f.read()
+                    if "projects:" in content or '"projects"' in content or "'projects'" in content:
+                        return True
+                except Exception:
+                    pass
+        return False
+
     def _run_vitest(
         self,
         work_dir: str,
         vitest_bin: str,
         target_test: Optional[str],
         timeout: int,
+        _no_typecheck: bool = False,
     ) -> Tuple[int, str, Dict[str, str]]:
         fd, xml_path = tempfile.mkstemp(suffix=".xml", prefix="vitest_")
         os.close(fd)
+
+        # For baseline runs (target_test=None) on monorepo projects with typecheck enabled,
+        # pass --no-typecheck to prevent tsc from scanning all packages and timing out.
+        is_baseline = target_test is None
+        is_monorepo = self._is_monorepo_vitest(work_dir)
+        no_typecheck = _no_typecheck or (is_baseline and is_monorepo)
+
         cmd = [vitest_bin, "run", "--reporter=junit", f"--outputFile={xml_path}"]
+        if no_typecheck:
+            cmd.append("--no-typecheck")
         if target_test:
             rel_t = os.path.relpath(target_test, work_dir) if os.path.isabs(target_test) else target_test
             cmd.append(rel_t)
+
         tmp_cfg = None
         env = os.environ.copy()
         nm_bin = os.path.join(work_dir, "node_modules", ".bin")
@@ -512,9 +537,12 @@ class TypeScriptAdapter(BaseLanguageAdapter):
                 rel_t = os.path.relpath(target_test, work_dir) if os.path.isabs(target_test) else target_test
                 tmp_cfg = os.path.join(work_dir, "vitest.factory.config.mjs")
                 with open(tmp_cfg, "w", encoding="utf-8") as cf:
-                    cf.write(f'export default {{ test: {{ include: [{json.dumps(rel_t)}] }} }};\n')
+                    # Use typecheck=false in the factory override config to avoid tsc hanging
+                    cf.write(
+                        f'export default {{ test: {{ include: [{json.dumps(rel_t)}], typecheck: {{ enabled: false }} }} }};\n'
+                    )
                 retry_cmd = [
-                    vitest_bin, "run", "--config", tmp_cfg,
+                    vitest_bin, "run", "--config", tmp_cfg, "--no-typecheck",
                     "--reporter=junit", f"--outputFile={xml_path}", rel_t,
                 ]
                 res = subprocess.run(
@@ -523,12 +551,13 @@ class TypeScriptAdapter(BaseLanguageAdapter):
                 )
                 out = res.stdout + "\n" + res.stderr
                 parsed = parse_junit_xml(xml_path)
+
             if (
                 target_test is None
                 and os.path.isfile(os.path.join(work_dir, self.test_file_relpath))
                 and not any(self.is_new_test(k) for k in parsed)
             ):
-                c2, o2, p2 = self._run_vitest(work_dir, vitest_bin, self.test_file_relpath, timeout)
+                c2, o2, p2 = self._run_vitest(work_dir, vitest_bin, self.test_file_relpath, timeout, _no_typecheck=True)
                 parsed.update(p2)
                 out = out + "\n" + o2
                 code = res.returncode if res.returncode != 0 else c2
@@ -536,6 +565,13 @@ class TypeScriptAdapter(BaseLanguageAdapter):
 
             return res.returncode, out, parsed
         except subprocess.TimeoutExpired:
+            # On baseline timeout in a monorepo, retry once with --no-typecheck if not already applied
+            if is_baseline and not no_typecheck:
+                try:
+                    os.remove(xml_path)
+                except OSError:
+                    pass
+                return self._run_vitest(work_dir, vitest_bin, target_test, timeout, _no_typecheck=True)
             return -1, f"Vitest execution timed out after {timeout} seconds.", {}
         except Exception as e:
             return -1, f"Vitest execution failed: {e}", {}

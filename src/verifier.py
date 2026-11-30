@@ -284,14 +284,28 @@ class SandboxVerifier:
             if result.patch_applied_cleanly:
                 self.adapter.write_test_file(pos_dir, test_code)
                 all_code, all_out, after = self._execute_tests(pos_dir)
-                result.logs["step3_positive_check"] = all_out
+
+                # Collect per-test failure details surfaced by parse_junit_xml (::__detail__ sentinel keys)
+                failing_details: List[str] = []
+                for t, st in after.items():
+                    if t.endswith("::__detail__"):
+                        base_key = t[: -len("::__detail__")]
+                        if self.adapter.is_new_test(base_key) and after.get(base_key) in ("failed", "error"):
+                            failing_details.append(f"[{base_key}] {st}")
+
+                step3_log = all_out
+                if failing_details:
+                    step3_log += "\n\n=== Assertion Failure Details ===\n" + "\n\n".join(failing_details)
+                result.logs["step3_positive_check"] = step3_log
 
                 result.fail_to_pass = sorted(
-                    t for t, st in after.items() if self.adapter.is_new_test(t) and st == "passed"
+                    t for t, st in after.items()
+                    if self.adapter.is_new_test(t) and st == "passed" and not t.endswith("::__detail__")
                 )
                 result.pass_to_pass = sorted(
                     t for t, st in after.items()
                     if not self.adapter.is_new_test(t) and st == "passed"
+                    and not t.endswith("::__detail__")
                     and base_results.get(t) == "passed"
                 )
                 result.step3_positive_pass = (all_code == 0 and len(result.fail_to_pass) > 0)

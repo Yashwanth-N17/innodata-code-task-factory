@@ -33,12 +33,20 @@ def parse_junit_xml(xml_path: str) -> Dict[str, str]:
         name = (case.get("name") or "").strip()
         test_id = f"{classname}::{name}" if classname else name
         status = "passed"
+        failure_detail: Optional[str] = None
         for child in case:
             if child.tag == "failure":
                 status = "failed"
+                # Collect the assertion message and stack trace
+                msg = (child.attrib.get("message") or "").strip()
+                trace = (child.text or "").strip()
+                failure_detail = f"{msg}\n{trace}".strip() if (msg or trace) else None
                 break
             elif child.tag == "error":
                 status = "error"
+                msg = (child.attrib.get("message") or "").strip()
+                trace = (child.text or "").strip()
+                failure_detail = f"{msg}\n{trace}".strip() if (msg or trace) else None
                 break
             elif child.tag == "skipped":
                 status = "skipped"
@@ -47,6 +55,9 @@ def parse_junit_xml(xml_path: str) -> Dict[str, str]:
             status = "failed"
         if test_id:
             results[test_id] = status
+            # Attach failure detail as a secondary key so callers can retrieve it
+            if failure_detail:
+                results[f"{test_id}::__detail__"] = failure_detail
     return results
 
 
