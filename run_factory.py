@@ -337,7 +337,7 @@ def main():
             continue
 
     print("\n" + "=" * 65)
-    print(" 📊 FACTORY EXECUTION SUMMARY")
+    print(" FACTORY EXECUTION SUMMARY")
     print("=" * 65)
     status_labels = {
         "VERIFIED": "✅ VERIFIED & VALID",
