@@ -356,6 +356,7 @@ class BenchmarkEvaluator:
         self,
         model_name: str = "claude-3-5-sonnet",
         task_dir: Optional[str] = None,
+        provider: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Evaluate a single AI model against one packaged task directory. 
         Evaluating it using Pass@1, the number of passed tests and the failure reason if any will be shown"""
@@ -365,7 +366,10 @@ class BenchmarkEvaluator:
 
         task_id = os.path.basename(active_task_dir)
         instruction_path = os.path.join(active_task_dir, "instruction.md")
-        test_relpath = self.verifier.adapter.test_file_relpath
+        adapter = getattr(self.verifier, "adapter", None)
+        test_relpath = getattr(
+            adapter, "test_file_relpath", os.path.join("tests", "test_feature_patch.py")
+        )
         test_file_path = os.path.join(active_task_dir, test_relpath)
 
         metadata = self._load_task_metadata(active_task_dir)
@@ -673,41 +677,3 @@ if __name__ == "__main__":
     )
     _print_summary(summary)
 
-# if __name__ == "__main__":
-#     # Run as: python -m src.benchmark_evaluator --repo ...  (relative imports need -m)
-#     parser = argparse.ArgumentParser(description="Run Feature 8 Frontier AI Benchmark Harness")
-#     parser.add_argument("--repo", required=True, help="Path to target software repository")
-#     parser.add_argument("--tasks", default="tasks", help="Root directory containing packaged tasks")
-#     parser.add_argument(
-#         "--models",
-#         nargs="+",
-#         default=[_DEFAULT_MODEL],
-#         help="Space-separated list of model identifiers to evaluate",
-#     )
-#     parser.add_argument(
-#         "--output",
-#         default="benchmark_report.json",
-#         help="Output path for the JSON benchmark report",
-#     )
-#     parser.add_argument("--language", default=None, help="Target language override")
-#     parser.add_argument("--timeout", type=int, default=90, help="Timeout in seconds per sandbox step")
-#     parser.add_argument(
-#         "--sandbox",
-#         choices=["local", "docker"],
-#         default="docker",
-#         help="Execution sandbox for model-written patches",
-#     )
-#     args = parser.parse_args()
-
-#     evaluator = BenchmarkEvaluator(
-#         target_repo_path=args.repo,
-#         language=args.language,
-#         timeout=args.timeout,
-#         sandbox=args.sandbox,
-#     )
-#     summary = evaluator.evaluate_suite(
-#         tasks_root_dir=args.tasks,
-#         models=args.models,
-#         output_report_path=args.output,
-#     )
-#     _print_summary(summary)

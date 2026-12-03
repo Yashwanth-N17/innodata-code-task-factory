@@ -43,7 +43,6 @@ class TestResultMap(dict):
         self.no_tests_found = False
         self.failure_details: Dict[str, str] = {}
 
-
 @dataclass
 class TestRunEvidence:
     outcome: TestRunOutcome
@@ -167,31 +166,43 @@ def parse_junit_xml(
             identity_counts[base_test_id] = occurrence
         else:
             identity_counts[test_id] = 1
+        # status = "passed"
+        # for child in case:
+        #     if child.tag == "failure":
+        #         status = "failed"
+        #         break
+        #     elif child.tag == "error":
+        #         status = "error"
+        #         break
+        #     elif child.tag == "skipped":
+        #         status = "skipped"
+        #         break
+        # if status == "passed" and (case.get("status") or "").lower() in ("fail", "failed", "error"):
+        #     status = "failed"
+        # results[test_id] = status
+
+        #added lines for traces to be logged on results.failure_details
+        #if issues, rollback to prev code commented out
         status = "passed"
-        failure_detail: Optional[str] = None
+        detail_text = ""
         for child in case:
-            if child.tag == "failure":
-                status = "failed"
-                # Collect the assertion message and stack trace
-                msg = (child.attrib.get("message") or "").strip()
-                trace = (child.text or "").strip()
-                failure_detail = f"{msg}\n{trace}".strip() if (msg or trace) else None
+            child_tag = child.tag.rsplit("}", 1)[-1]
+            if child_tag in ("failure", "error"):
+                status = "failed" if child_tag == "failure" else "error"
+                msg = (child.get("message") or "").strip()
+                body = (child.text or "").strip()
+                parts = [p for p in (msg, body) if p]
+                detail_text = "\n".join(parts)
                 break
-            elif child.tag == "error":
-                status = "error"
-                msg = (child.attrib.get("message") or "").strip()
-                trace = (child.text or "").strip()
-                failure_detail = f"{msg}\n{trace}".strip() if (msg or trace) else None
-                break
-            elif child.tag == "skipped":
+            elif child_tag == "skipped":
                 status = "skipped"
                 break
         if status == "passed" and (case.get("status") or "").lower() in ("fail", "failed", "error"):
             status = "failed"
         if test_id:
             results[test_id] = status
-            if failure_detail:
-                results.failure_details[test_id] = failure_detail
+            if detail_text:
+                results.failure_details[test_id] = detail_text
     if duplicate_occurrences:
         results.report_warnings.append(
             f"Preserved {duplicate_occurrences} repeated Vitest testcase identities "
@@ -294,7 +305,13 @@ class BaseLanguageAdapter(ABC):
     def write_test_file(
         self, work_dir: str, test_code: str, target_file: Optional[str] = None
     ) -> str:
-        """Write synthesized test code into the sandbox working directory."""
+        """Write synthesized test code into the sandbox working directory.
+
+        The destination is resolved through :meth:`generated_test_relpath` so that
+        workspace-aware subclasses (e.g. TypeScript/Vitest monorepos) and the base
+        implementation share a single, consistent placement contract. ``target_file``
+        is accepted on every adapter so the verifier can call this method uniformly.
+        """
         rel = self.generated_test_relpath(work_dir, target_file=target_file)
         path = os.path.join(work_dir, rel)
         os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -410,6 +427,21 @@ class BaseLanguageAdapter(ABC):
         else:
             outcome = TestRunOutcome.ERROR
 
+        #appended trace logs
+        failure_details = getattr(raw_results, "failure_details", None) or {}
+        if failure_details:
+         formatted_failures = []
+         for failed_id, detail in list(failure_details.items())[:10]:
+             clean_id = self.canonical_test_id(failed_id)
+             snippet = detail.strip()
+             if len(snippet) > 600:
+                 snippet = snippet[:600] + "...[truncated]"
+             formatted_failures.append(f"FAILED {clean_id}:\n{snippet}")
+         diagnostics = f"{diagnostics}\n\n" + "\n\n".join(formatted_failures)
+         diagnostics = diagnostics.strip()
+        #delete above to rollback
+
+        
         return TestRunEvidence(
             outcome=outcome,
             discovered_count=discovered_count,

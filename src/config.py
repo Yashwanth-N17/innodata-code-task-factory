@@ -1033,7 +1033,7 @@ def _find_target_file_on_disk(
                     return candidate
 
     base = os.path.basename(target_file)
-    target_dir = os.path.dirname(target_file.replace("\\", "/"))
+    target_dir = os.path.dirname(target_file.replace("\\", "/")).strip("/")
     for root, dirs, files in os.walk("."):
         dirs[:] = [d for d in dirs if d not in (".git", "__pycache__", ".tox", ".pytest_cache", ".eggs", "tasks")]
         if target_dir and root.replace("\\", "/").endswith(target_dir) and base in files:

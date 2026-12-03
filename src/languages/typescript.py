@@ -1,4 +1,4 @@
-"""
+﻿"""
 TypeScript / JavaScript Language Adapter.
 Supports single-package and monorepo workspaces (e.g., colinhacks/zod),
 symbol & schema extraction, sandbox node_modules symlinking, and Vitest / Jest / Node native test runners.
@@ -729,11 +729,7 @@ class TypeScriptAdapter(BaseLanguageAdapter):
             manifest = self.inspect_manifest(work_dir)
             workspaces = manifest.get("workspace_packages") or []
             runner = manifest.get("test_runner")
-            has_vitest_cfg = any(
-                os.path.isfile(os.path.join(work_dir, cfg))
-                for cfg in ("vitest.config.ts", "vitest.config.mts", "vitest.config.js", "vitest.config.mjs")
-            )
-            if workspaces and runner == "vitest" and (not has_vitest_cfg or self._is_monorepo_vitest(work_dir)):
+            if workspaces and runner == "vitest":
                 pkg_path: Optional[str] = None
                 if target_file:
                     pkg_path = self._workspace_package_for_file(work_dir, target_file)
@@ -762,6 +758,15 @@ class TypeScriptAdapter(BaseLanguageAdapter):
             f.write(test_code)
         return path
 
+    def _should_use_nub(self, work_dir: str) -> bool:
+        """Return True when the project declares Nub as its package manager."""
+        try:
+            manifest = self.inspect_manifest(work_dir)
+            pm = (manifest.get("package_manager") or "").lower()
+            return pm.startswith("nub")
+        except Exception:
+            return False
+
     def _run_vitest(
         self,
         work_dir: str,
@@ -786,7 +791,7 @@ class TypeScriptAdapter(BaseLanguageAdapter):
         no_typecheck = _no_typecheck or (is_baseline and is_monorepo)
 
         runner_args = [
-            "run",
+            "run", "--typecheck=false",
             "--reporter=junit",
             f"--outputFile={active_report_path}",
         ]
@@ -809,8 +814,26 @@ class TypeScriptAdapter(BaseLanguageAdapter):
         nm_bin = os.path.join(work_dir, "node_modules", ".bin")
         if os.path.isdir(nm_bin):
             env["PATH"] = nm_bin + os.pathsep + env.get("PATH", "")
+        
+        # try:
+        #     if self._should_use_nub(work_dir) and shutil.which("nub"):
+        #         # Prefer official Zod-style invocation: nub exec --node vitest ...
+        #         cmd = ["nub", "exec", "--node", "vitest", *runner_args]
+        #     else:
+        #         cmd = self._runner_command(vitest_bin, runner_args)
+
+        #Fixed nub being passed as arg as windows keeps throwing error that nub is not recognized as a command
+        #if doesnr work, fallback to previos usage of nub as linux kernal works
+        nub_bin = shutil.which("nub") if self._should_use_nub(work_dir) else None
         try:
-            cmd = self._runner_command(vitest_bin, runner_args)
+            if nub_bin:
+                #Prefer official Zod-style invocation: nub exec --node vitest ...
+                cmd = [nub_bin, "exec", "--node", "vitest", *runner_args]
+            else:
+                cmd = self._runner_command(vitest_bin, runner_args)
+
+
+
             res = subprocess.run(
                 cmd, cwd=work_dir, env=env, capture_output=True, text=True,
                 encoding="utf-8", errors="replace", timeout=timeout,
@@ -831,16 +854,51 @@ class TypeScriptAdapter(BaseLanguageAdapter):
             )
             if target_test and res.returncode != 0 and no_tests_reported:
                 tmp_cfg = os.path.join(work_dir, "vitest.factory.config.mjs")
+                conditions: List[str] = []
+                manifest = self.inspect_manifest(work_dir)
+                for pkg in manifest.get("workspace_packages") or []:
+                    exports = pkg.get("exports") or {}
+                    root_export = exports.get(".") if isinstance(exports, dict) else None
+                    if isinstance(root_export, dict):
+                        for cond_key in root_export:
+                            if cond_key.startswith("@") and cond_key not in conditions:
+                                conditions.append(cond_key)
                 with open(tmp_cfg, "w", encoding="utf-8") as cf:
-                    cf.write(
-                        f'export default {{ test: {{ include: [{json.dumps(rel_t)}] }} }};\n'
-                    )
+                    if conditions:
+                        cond_list = [*conditions, "default"]
+                        cfg_obj: Dict[str, Any] = {
+                            "test": {"include": [rel_t]},
+                            "resolve": {"conditions": cond_list},
+                            "ssr": {"resolve": {"conditions": cond_list}},
+                        }
+                        cf.write(f"export default {json.dumps(cfg_obj)};\n")
+                    else:
+                        cf.write(f"export default {{ test: {{ include: [{json.dumps(rel_t)}] }} }};\n")
                 active_report_path = create_report_path()
                 retry_args = [
-                    "run", "--config", tmp_cfg, "--typecheck.enabled=false",
+                    "run", "--typecheck.enabled=false", "--config", tmp_cfg,
                     "--reporter=junit", f"--outputFile={active_report_path}", rel_t,
                 ]
-                retry_cmd = self._runner_command(vitest_bin, retry_args)
+            # if target_test and res.returncode != 0 and no_tests_reported:
+            #     tmp_cfg = os.path.join(work_dir, "vitest.factory.config.mjs")
+            #     with open(tmp_cfg, "w", encoding="utf-8") as cf:
+            #         cf.write(f'export default {{ test: {{ include: [{json.dumps(rel_t)}] }} }};\n')
+            #     active_report_path = create_report_path()
+            #     retry_args = [
+            #         "run", "--config", tmp_cfg,
+            #         "--reporter=junit", f"--outputFile={active_report_path}", rel_t,
+            #     ]
+                # if self._should_use_nub(work_dir) and shutil.which("nub"):
+                #     retry_cmd = ["nub", "exec", "--node", "vitest", *retry_args]
+                # else:
+                #     retry_cmd = self._runner_command(vitest_bin, retry_args)
+                
+                #same nub fallback issue fixed
+                if nub_bin:
+                    retry_cmd = [nub_bin, "exec", "--node", "vitest", *retry_args]
+                else:
+                    retry_cmd = self._runner_command(vitest_bin, retry_args)
+
                 res = subprocess.run(
                     retry_cmd, cwd=work_dir, env=env, capture_output=True, text=True,
                     encoding="utf-8", errors="replace", timeout=timeout,
@@ -856,20 +914,38 @@ class TypeScriptAdapter(BaseLanguageAdapter):
                     f"JUnit warning: {warning}"
                     for warning in parsed.report_warnings
                 )
-            self._normalize_report_ids(parsed, work_dir)
+            # self._normalize_report_ids(parsed, work_dir)
+            # self._remove_file_level_results(
+            #     active_report_path,
+            #     work_dir,
+            #     [target_test] if target_test else _find_ts_test_files(work_dir),
+            #     parsed,
+            # )
+            # if (
+            #     target_test is None
+            #     and os.path.isfile(os.path.join(work_dir, self.generated_test_relpath(work_dir)))
+            #     and not any(self.is_new_test(k) for k in parsed)
+            # ):
+            #     c2, o2, p2 = self._run_vitest(
+            #         work_dir, vitest_bin, self.generated_test_relpath(work_dir), timeout
+            #     )
             self._remove_file_level_results(
                 active_report_path,
                 work_dir,
                 [target_test] if target_test else _find_ts_test_files(work_dir),
                 parsed,
             )
+            self._normalize_report_ids(parsed, work_dir)
+            generated_tests = [
+                t for t in _find_ts_test_files(work_dir) if self.is_new_test(t)
+            ]
             if (
                 target_test is None
-                and os.path.isfile(os.path.join(work_dir, self.generated_test_relpath(work_dir)))
+                and generated_tests
                 and not any(self.is_new_test(k) for k in parsed)
             ):
                 c2, o2, p2 = self._run_vitest(
-                    work_dir, vitest_bin, self.generated_test_relpath(work_dir), timeout,
+                    work_dir, vitest_bin, generated_tests[0], timeout,
                     _no_typecheck=True,
                 )
                 parsed_count = (
@@ -883,6 +959,9 @@ class TypeScriptAdapter(BaseLanguageAdapter):
                     else len(p2)
                 )
                 parsed.update(p2)
+                #added fallback merge, if doesnt work, discard the below line
+                parsed.failure_details.update(getattr(p2, "failure_details", {}))
+                #avbove line
                 parsed.discovered_count = parsed_count + fallback_count
                 parsed.report_present = (
                     parsed.report_present or getattr(p2, "report_present", False)
@@ -1118,12 +1197,13 @@ class TypeScriptAdapter(BaseLanguageAdapter):
             elif not results:
                 results.no_tests_found = True
 
+    #updated the normalizing func so the keys normalize to clean relative paths alonside results
     @staticmethod
     def _normalize_report_ids(results: TestResultMap, work_dir: str) -> None:
         root = os.path.abspath(work_dir)
         root_key = os.path.normcase(root)
-        normalized = {}
-        for test_id, status in results.items():
+
+        def _norm_id(test_id: str) -> str:
             classname, separator, name = test_id.partition("::")
             if os.path.isabs(classname):
                 try:
@@ -1134,10 +1214,35 @@ class TypeScriptAdapter(BaseLanguageAdapter):
                     inside_work_dir = False
                 if inside_work_dir:
                     classname = os.path.relpath(classname, root).replace("\\", "/")
-            normalized_id = f"{classname}::{name}" if separator else classname
-            normalized[normalized_id] = status
+            return f"{classname}::{name}" if separator else classname
+
+        normalized = {_norm_id(test_id): status for test_id, status in results.items()}
         results.clear()
         results.update(normalized)
+        if hasattr(results, "failure_details") and results.failure_details:
+            results.failure_details = {
+                _norm_id(test_id): detail
+                for test_id, detail in results.failure_details.items()
+            }
+    # def _normalize_report_ids(results: TestResultMap, work_dir: str) -> None:
+    #     root = os.path.abspath(work_dir)
+    #     root_key = os.path.normcase(root)
+    #     normalized = {}
+    #     for test_id, status in results.items():
+    #         classname, separator, name = test_id.partition("::")
+    #         if os.path.isabs(classname):
+    #             try:
+    #                 inside_work_dir = (
+    #                     os.path.commonpath([root_key, os.path.normcase(classname)]) == root_key
+    #                 )
+    #             except ValueError:
+    #                 inside_work_dir = False
+    #             if inside_work_dir:
+    #                 classname = os.path.relpath(classname, root).replace("\\", "/")
+    #         normalized_id = f"{classname}::{name}" if separator else classname
+    #         normalized[normalized_id] = status
+    #     results.clear()
+    #     results.update(normalized)
 
     @staticmethod
     def _same_test_file(name: str, reported_file: str, test_files: List[str], work_dir: str) -> bool:
@@ -1265,16 +1370,21 @@ class TypeScriptAdapter(BaseLanguageAdapter):
         return {
             "language": "TypeScript",
             "test_framework": "vitest / node:test",
-            "test_file": "tests/test_feature_patch.test.ts",
+            "test_file": "tests/test_feature_patch.test.ts (or the workspace package's tests/test_feature_patch.test.ts in Vitest monorepos)",
             "coder_rules": (
                 "Ensure all TypeScript types, imports (ESM `.js` extensions if used by repo), "
                 "and exports are 100% valid."
             ),
             "test_rules": (
-                "Write a comprehensive TypeScript test file (`tests/test_feature_patch.test.ts`). "
+                "Write a comprehensive TypeScript test file (`tests/test_feature_patch.test.ts`) "
+                "at the path selected by the adapter. In Vitest monorepos, it may be placed "
+                "inside the workspace package containing the target source file. "
+                "All relative imports must resolve from the generated test file's actual directory, "
+                "and must NOT end with a `.ts` extension (use `.js` or package imports like `zod`). "
                 "Match the repository's test runner (Vitest `describe`/`it`/`expect` if vitest is configured, "
                 "or `node:test` + `node:assert/strict` for zero-dependency TS repos)."
             ),
+            #updated test rules
         }
 
     def get_environment_metadata(

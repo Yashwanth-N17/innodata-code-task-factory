@@ -355,6 +355,35 @@ class PythonAdapter(BaseLanguageAdapter):
         """Use repo-local virtualenv python if present, otherwise current sys.executable."""
         return detect_repo_python(repo_path) or sys.executable
 
+    def prepare_sandbox(self, repo_path: str, work_dir: str) -> None:
+        """Create minimal distribution metadata for source-layout repositories."""
+        import configparser
+        import re
+
+        pyproject = os.path.join(work_dir, "pyproject.toml")
+        if not os.path.isfile(pyproject):
+            return
+        try:
+            with open(pyproject, "rb") as f:
+                project = tomllib.load(f)
+            metadata = project.get("project", {})
+            name = metadata.get("name")
+            version = metadata.get("version")
+            if not name or not version:
+                return
+            dist_name = re.sub(r"[-_.]+", "-", name).lower()
+            dist_version = re.sub(r"[^A-Za-z0-9.]+", "_", version)
+            dist_info = os.path.join(work_dir, f"{dist_name}-{dist_version}.dist-info")
+            os.makedirs(dist_info, exist_ok=True)
+            with open(os.path.join(dist_info, "METADATA"), "w", encoding="utf-8", newline="\n") as f:
+                f.write(f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n\n")
+            module_name = project.get("tool", {}).get("flit", {}).get("module", {}).get("name")
+            if module_name:
+                with open(os.path.join(dist_info, "top_level.txt"), "w", encoding="utf-8", newline="\n") as f:
+                    f.write(module_name + "\n")
+        except (OSError, ValueError, KeyError):
+            return
+
     def run_tests(
         self,
         work_dir: str,

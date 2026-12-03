@@ -265,7 +265,9 @@ def main():
                 print(f"     -> Re-verifying repaired artifacts (Attempt {repair_attempt})...")
                 task_stage = "verification"
                 verification = verifier.verify(
-                    solution_diff=solution_diff, test_code=test_code, target_file=target_file
+                    solution_diff=solution_diff,
+                    test_code=test_code,
+                    target_file=target_file,
                 )
                 task_status = "VERIFIED" if verification.is_valid else "FAILED_VERIFICATION"
                 baseline_outcome = getattr(verification, "step1_outcome", None)
@@ -336,7 +338,7 @@ def main():
             continue
 
     print("\n" + "=" * 65)
-    print(" 📊 FACTORY EXECUTION SUMMARY")
+    print(" FACTORY EXECUTION SUMMARY")
     print("=" * 65)
     status_labels = {
         "VERIFIED": "✅ VERIFIED & VALID",

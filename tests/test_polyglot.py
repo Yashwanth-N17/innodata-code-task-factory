@@ -663,7 +663,7 @@ class PolyglotRepoProfilesTests(unittest.TestCase):
         )
         test_code = (
             'import { expect, test } from "vitest";\n'
-            'import * as schemas from "../packages/zod/src/v4/core/schemas.ts";\n\n'
+            'import * as schemas from "../src/v4/core/schemas.ts";\n\n'
             'test("nonEmptyString rejects blank input", () => {\n'
             '  const nonEmptyString = Reflect.get(schemas, "nonEmptyString");\n'
             '  expect(typeof nonEmptyString).toBe("function");\n'
