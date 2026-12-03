@@ -366,9 +366,8 @@ class PythonAdapter(BaseLanguageAdapter):
         if target_test:
             targets = [target_test]
         else:
-            targets = [d for d in ("tests", "test") if os.path.isdir(os.path.join(work_dir, d))]
-            if not targets:
-                return 0, "No existing test suite found in target repository; baseline clean.", {}
+            # With no positional path pytest applies configured testpaths and root-level patterns.
+            targets = []
 
         fd, xml_path = tempfile.mkstemp(suffix=".xml", prefix="junit_")
         os.close(fd)
@@ -423,6 +422,19 @@ class PythonAdapter(BaseLanguageAdapter):
             return False
         return True
 
+    def canonical_test_id(self, test_id: str) -> str:
+        """Preserve whitespace in pytest parameter IDs while normalizing path separators."""
+        return (test_id or "").replace("\\", "/").strip()
+
+    def has_no_tests_evidence(self, exit_code: int, diagnostics: str, results: Dict[str, str]) -> bool:
+        lower = diagnostics.lower()
+        return (
+            exit_code == 5
+            and "no tests ran" in lower
+            and "error collecting" not in lower
+            and not results
+        )
+
     def is_new_test(self, test_id: str) -> bool:
         module = test_id.split("::")[0]
         return module == self._NEW_TEST_MODULE or module.startswith(self._NEW_TEST_MODULE + ".")
@@ -444,10 +456,13 @@ class PythonAdapter(BaseLanguageAdapter):
             ),
         }
 
-    def get_environment_metadata(self, repo_path: str, manifest: Dict[str, Any]) -> Dict[str, Any]:
+    def get_environment_metadata(
+        self, repo_path: str, manifest: Dict[str, Any], test_relpath: Optional[str] = None
+    ) -> Dict[str, Any]:
+        target = (test_relpath or self.test_file_relpath).replace("\\", "/")
         env_meta: Dict[str, Any] = {
             "python_version": manifest.get("requires_python", ">=3.9"),
-            "test_command": "pytest tests/test_feature_patch.py",
+            "test_command": f"pytest {target}",
         }
         if manifest.get("src_layout"):
             env_meta["pythonpath"] = "src"
