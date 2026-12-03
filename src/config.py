@@ -1874,10 +1874,26 @@ def _generate_mock_zod_test(
     repository_hint: str,
 ) -> str:
     source_path, _ = _read_mock_profile_target(target_file, repository_hint)
-    module_path = "../packages/zod/src/v4/classic/external.ts"
+    norm_target = target_file.replace("\\", "/").lstrip("./")
+    abs_source = os.path.abspath(source_path).replace("\\", "/")
+    repo_root = (
+        abs_source[: -len(norm_target)].rstrip("/")
+        if abs_source.endswith(norm_target)
+        else ""
+    )
+    from src.languages.typescript import TypeScriptAdapter
+
+    test_rel = TypeScriptAdapter().generated_test_relpath(
+        repo_root or None, target_file=target_file
+    ).replace("\\", "/")
+    test_dir = os.path.dirname(test_rel) or "."
+    module_path = os.path.relpath(
+        "packages/zod/src/v4/classic/external.ts", test_dir
+    ).replace("\\", "/")
     if _has_local_vitest(source_path):
+        vitest_module_path = re.sub(r"\.ts$", ".js", module_path)
         return f"""import {{ expect, test }} from "vitest";
-import * as schemas from "{module_path}";
+import * as schemas from "{vitest_module_path}";
 
 test("nonBlankString trims nonblank strings and rejects blank or non-string values", () => {{
   type Factory = () => {{ safeParse(value: unknown): {{ success: boolean; data?: unknown }} }};

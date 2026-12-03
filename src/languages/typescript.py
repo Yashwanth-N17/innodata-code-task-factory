@@ -647,6 +647,26 @@ class TypeScriptAdapter(BaseLanguageAdapter):
                     pass
         return False
 
+    def _monorepo_project_name(self, work_dir: str) -> Optional[str]:
+        """Return the Vitest project name (package.json name) for the active target file."""
+        target_file = getattr(self, "_active_target_file", None)
+        if not target_file:
+            return None
+        pkg_rel = self._workspace_package_for_file(work_dir, target_file)
+        if not pkg_rel:
+            return None
+        pkg_json = os.path.join(work_dir, pkg_rel, "package.json")
+        if os.path.isfile(pkg_json):
+            try:
+                with open(pkg_json, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                name = data.get("name")
+                if isinstance(name, str) and name.strip():
+                    return name.strip()
+            except Exception:
+                pass
+        return None
+
     @staticmethod
     def _runner_missing_diagnostic(runner: str, configured_runner: Optional[str]) -> str:
         return (
@@ -709,7 +729,11 @@ class TypeScriptAdapter(BaseLanguageAdapter):
             manifest = self.inspect_manifest(work_dir)
             workspaces = manifest.get("workspace_packages") or []
             runner = manifest.get("test_runner")
-            if workspaces and runner == "vitest":
+            has_vitest_cfg = any(
+                os.path.isfile(os.path.join(work_dir, cfg))
+                for cfg in ("vitest.config.ts", "vitest.config.mts", "vitest.config.js", "vitest.config.mjs")
+            )
+            if workspaces and runner == "vitest" and (not has_vitest_cfg or self._is_monorepo_vitest(work_dir)):
                 pkg_path: Optional[str] = None
                 if target_file:
                     pkg_path = self._workspace_package_for_file(work_dir, target_file)
@@ -767,7 +791,11 @@ class TypeScriptAdapter(BaseLanguageAdapter):
             f"--outputFile={active_report_path}",
         ]
         if no_typecheck:
-            runner_args.append("--no-typecheck")
+            runner_args.append("--typecheck.enabled=false")
+        if is_baseline and is_monorepo:
+            project_name = self._monorepo_project_name(work_dir)
+            if project_name:
+                runner_args.extend(["--project", project_name])
         rel_t = None
         if target_test:
             rel_t = (
@@ -809,7 +837,7 @@ class TypeScriptAdapter(BaseLanguageAdapter):
                     )
                 active_report_path = create_report_path()
                 retry_args = [
-                    "run", "--config", tmp_cfg, "--no-typecheck",
+                    "run", "--config", tmp_cfg, "--typecheck.enabled=false",
                     "--reporter=junit", f"--outputFile={active_report_path}", rel_t,
                 ]
                 retry_cmd = self._runner_command(vitest_bin, retry_args)

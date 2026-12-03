@@ -377,7 +377,24 @@ class SandboxVerifier:
             "sandbox": self.sandbox,
         }
 
-        with tempfile.TemporaryDirectory() as temp_dir:
+        prev_target = getattr(self.adapter, "_active_target_file", None)
+        self.adapter._active_target_file = target_file
+        try:
+            with tempfile.TemporaryDirectory() as temp_dir:
+                return self._verify_in_tempdir(
+                    temp_dir, result, solution_diff, test_code, target_file
+                )
+        finally:
+            self.adapter._active_target_file = prev_target
+
+    def _verify_in_tempdir(
+        self,
+        temp_dir: str,
+        result: VerificationResult,
+        solution_diff: str,
+        test_code: str,
+        target_file: Optional[str],
+    ) -> VerificationResult:
             # Step 1: Baseline (original repo + existing tests -> PASS)
             try:
                 base_dir = self._fresh_copy(temp_dir, "step1_baseline")
@@ -474,7 +491,7 @@ class SandboxVerifier:
                 result.logs["step3_positive_check"] = f"Patch failed to apply: {patch_out}"
                 result.step3_positive_pass = False
 
-        return result
+            return result
 
     # ---- backward-compatible test execution helpers ------------------------
 
